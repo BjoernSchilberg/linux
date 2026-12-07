@@ -52,6 +52,22 @@
 static bool agx21_render_diag;
 module_param_named(j171_render_diag, agx21_render_diag, bool, 0600);
 MODULE_PARM_DESC(j171_render_diag, "J171 command/queue/event diagnostics (default off)");
+
+/*
+ * The 21B91 firmware powers the GPU down after each TA and 3D step and only
+ * brings it back up on the next run of its power thread, which runs every
+ * gpu-power-sample-period. With the ADT's 16 ms every job waits for that
+ * tick: on the iPad 8 a TA step took 15 ms and a 3D step 36 ms (median), the
+ * desktop drew 8 frames a second while swiping and a touch reached the
+ * screen after 67 ms. At 1 ms the same steps take 2 and 8 ms, 18 frames a
+ * second and 20 ms, at the same battery draw idle and 2% more while
+ * drawing twice as many frames.
+ */
+static unsigned int agx21_power_sample_ms = 1;
+module_param_named(power_sample_ms, agx21_power_sample_ms, uint, 0444);
+MODULE_PARM_DESC(power_sample_ms,
+		 "GPU power sample period in ms for the 21B91 firmware (default 1; 0 keeps the ADT's)");
+
 static bool agx21_fault_probe;
 module_param_named(j171_fault_probe, agx21_fault_probe, bool, 0400);
 MODULE_PARM_DESC(j171_fault_probe, "Optional powered MMIO fault sample; off unless explicitly requested");
@@ -1066,6 +1082,18 @@ int agx21_transport_probe(struct platform_device *pdev)
 			power->policy[12] = 16; /* gpu-power-sample-period */
 			power->policy_present |= 1ULL << 12;
 			dev_info(dev, "GFX J171 J171 ADT sample period fallback: 16 ms\n");
+		}
+		/*
+		 * The primary controller takes the period from
+		 * gpu-pwr-sample-period-aic-clks (24 MHz ticks) when the ADT has
+		 * it, and from gpu-power-sample-period otherwise: set both.
+		 */
+		if (agx21_power_sample_ms && agx21_power_sample_ms <= 1000) {
+			dev_info(dev, "GFX J171 power sample period %u ms (ADT %u ms)\n",
+				 agx21_power_sample_ms, power->policy[12]);
+			power->policy[12] = agx21_power_sample_ms;
+			if (power->policy_present & (1ULL << 20))
+				power->policy[20] = agx21_power_sample_ms * 24000;
 		}
 		if (!(power->policy_present & 1)) {
 			power->policy[0] = 5160; /* gpu-device-max-power */
